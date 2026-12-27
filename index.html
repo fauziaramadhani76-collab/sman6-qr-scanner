@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Scanner QR Undangan SMAN 6</title>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 24px 16px 40px;
+    }
+    .wrap { width: 100%; max-width: 540px; }
+    h1 { margin: 0 0 6px; font-size: 1.35rem; text-align: center; }
+    .sub { margin: 0 0 16px; font-size: 0.9rem; color: #94a3b8; text-align: center; }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 14px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    #reader {
+      width: 100%;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #0f172a;
+      min-height: 240px;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    select, input[type="text"] {
+      flex: 1;
+      min-width: 180px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid #475569;
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 0.92rem;
+    }
+    input[type="file"] {
+      width: 100%;
+      color: #cbd5e1;
+      font-size: 0.88rem;
+    }
+    button {
+      padding: 10px 14px;
+      border: 0;
+      border-radius: 10px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #btn-start { background: #2563eb; color: #fff; }
+    #btn-stop  { background: #334155; color: #e2e8f0; }
+    #btn-refresh { background: #0284c7; color: #fff; }
+    #btn-manual { background: #0f766e; color: #fff; }
+    #status {
+      padding: 14px;
+      border-radius: 12px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      font-size: 0.95rem;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+    .ok   { border-color: #16a34a !important; background: #052e16 !important; color: #dcfce7 !important; }
+    .warn { border-color: #d97706 !important; background: #451a03 !important; color: #fef3c7 !important; }
+    .err  { border-color: #dc2626 !important; background: #450a0a !important; color: #fee2e2 !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Scanner QR Undangan SMAN 6</h1>
+    <p class="sub">Master Undangan · Laptop Webcam, File QR &amp; Input Manual</p>
+
+    <div class="card">
+      <div id="reader"></div>
+      <div class="row">
+        <select id="camera-select">
+          <option value="">Kamera default (otomatis)</option>
+        </select>
+        <button id="btn-refresh" type="button">Deteksi Kamera</button>
+      </div>
+      <div class="row">
+        <button id="btn-start" type="button">Nyalakan Kamera</button>
+        <button id="btn-stop" type="button">Matikan</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <label for="qr-file" style="display:block;margin-bottom:6px;font-size:0.88rem;color:#cbd5e1;">
+        Scan dari file gambar QR (PNG/JPG):
+      </label>
+      <input id="qr-file" type="file" accept="image/*" />
+    </div>
+
+    <div class="card">
+      <div class="row" style="margin-top:0;">
+        <input id="manual-token" type="text" placeholder="Token / Link Undangan (mis. SMAN6-121-814B75)" />
+        <button id="btn-manual" type="button">Kirim</button>
+      </div>
+    </div>
+
+    <div id="status">Klik <b>Deteksi Kamera</b> atau <b>Nyalakan Kamera</b>, atau pilih gambar QR.</div>
+  </div>
+
+  <script>
+    const API_URL = 'https://script.google.com/macros/s/https://script.google.com/macros/s/AKfycbyPwuL8BM7IKLokgfiF-QNMUXDqRMrAQMPd8RODKbvfcVHDMqg3BdZCO3z7A-hsYGHpiQ/exec';
+    const COOLDOWN_MS = 3500;
+
+    const statusEl = document.getElementById('status');
+    const cameraSelect = document.getElementById('camera-select');
+    const qrFileInput = document.getElementById('qr-file');
+    const manualInput = document.getElementById('manual-token');
+    const btnStart = document.getElementById('btn-start');
+    const btnStop = document.getElementById('btn-stop');
+    const btnRefresh = document.getElementById('btn-refresh');
+    const btnManual = document.getElementById('btn-manual');
+
+    let scanner = null;
+    let isRunning = false;
+    let isSending = false;
+    let lastToken = '';
+    let lastTime = 0;
+
+    function setStatus(msg, type = '') {
+      statusEl.className = type;
+      statusEl.textContent = msg;
+    }
+
+    function extractToken(rawText) {
+      const text = String(rawText || '').trim();
+      if (!text) return '';
+      try {
+        const url = new URL(text);
+        const paramToken = url.searchParams.get('token');
+        if (paramToken) return paramToken.trim();
+      } catch (_) {}
+      return text;
+    }
+
+    function sendCheckin(rawText) {
+      const token = extractToken(rawText);
+      if (!token) {
+        setStatus('Gagal: token kosong.', 'err');
+        return;
+      }
+
+      const now = Date.now();
+      if (isSending) return;
+      if (token === lastToken && now - lastTime < COOLDOWN_MS) return;
+
+      isSending = true;
+      lastToken = token;
+      lastTime = now;
+
+      setStatus(`Memproses token ${token}...`);
+
+      const cbName = 'sman6_cb_' + now + '_' + Math.floor(Math.random() * 10000);
+      const script = document.createElement('script');
+      let finished = false;
+
+      const cleanup = () => {
+        if (window[cbName]) delete window[cbName];
+        if (script.parentNode) script.parentNode.removeChild(script);
+      };
+
+      const timer = setTimeout(() => {
+        if (finished) return;
+        finished = true;
+        isSending = false;
+        cleanup();
+        setStatus(`Timeout saat menghubungi server untuk ${token}.`, 'err');
+      }, 12000);
+
+      window[cbName] = (res) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        isSending = false;
+        cleanup();
+
+        if (!res || !res.ok) {
+          setStatus(`Gagal: ${(res && res.error) || 'Respons tidak valid'}`, 'err');
+          return;
+        }
+
+        const info = res.nama ? ` — ${res.nama}${res.kelas ? ' (' + res.kelas + ')' : ''}` : '';
+        if (res.already) {
+          setStatus(`Sudah absen: ${res.token}${info} [baris ${res.row}]`, 'warn');
+        } else {
+          setStatus(`Hadir tercatat: ${res.token}${info} [baris ${res.row}]`, 'ok');
+        }
+      };
+
+      script.onerror = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        isSending = false;
+        cleanup();
+        setStatus('Gagal menghubungi server Apps Script. Cek akses Anyone & URL /exec.', 'err');
+      };
+
+      const sep = API_URL.includes('?') ? '&' : '?';
+      script.src = `${API_URL}${sep}token=${encodeURIComponent(token)}&callback=${encodeURIComponent(cbName)}`;
+      document.body.appendChild(script);
+    }
+
+    async function loadCameras() {
+      if (typeof Html5Qrcode === 'undefined') {
+        setStatus('Library html5-qrcode gagal dimuat.', 'err');
+        return;
+      }
+      try {
+        const devices = await Html5Qrcode.getCameras();
+        cameraSelect.innerHTML = '<option value="">Kamera default (otomatis)</option>';
+        devices.forEach((d, i) => {
+          const opt = document.createElement('option');
+          opt.value = d.id;
+          opt.textContent = d.label || `Kamera ${i + 1}`;
+          cameraSelect.appendChild(opt);
+        });
+        setStatus(`Ditemukan ${devices.length} kamera. Klik Nyalakan Kamera.`);
+      } catch (err) {
+        setStatus(`Gagal mendeteksi kamera: ${err && err.message ? err.message : err}`, 'err');
+      }
+    }
+
+    async function startScanner() {
+      if (isRunning) return;
+      if (typeof Html5Qrcode === 'undefined') {
+        setStatus('Library html5-qrcode gagal dimuat.', 'err');
+        return;
+      }
+
+      scanner = scanner || new Html5Qrcode('reader');
+      const selectedId = cameraSelect.value;
+      const source = selectedId ? selectedId : { facingMode: 'user' };
+
+      try {
+        await scanner.start(
+          source,
+          { fps: 10, qrbox: { width: 240, height: 240 } },
+          (decodedText) => sendCheckin(decodedText),
+          () => {}
+        );
+        isRunning = true;
+        setStatus('Webcam aktif. Arahkan QR undangan ke kamera.');
+      } catch (err) {
+        setStatus(`Webcam gagal dibuka: ${err && err.message ? err.message : err}`, 'err');
+      }
+    }
+
+    async function stopScanner() {
+      if (!scanner || !isRunning) return;
+      try {
+        await scanner.stop();
+        isRunning = false;
+        setStatus('Webcam dimatikan.');
+      } catch (err) {
+        setStatus(`Gagal mematikan webcam: ${err && err.message ? err.message : err}`, 'err');
+      }
+    }
+
+    qrFileInput.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      scanner = scanner || new Html5Qrcode('reader');
+      try {
+        const decodedText = await scanner.scanFile(file, true);
+        lastToken = '';
+        sendCheckin(decodedText);
+      } catch (err) {
+        setStatus(`QR pada gambar tidak terbaca: ${err && err.message ? err.message : err}`, 'err');
+      }
+    });
+
+    btnRefresh.addEventListener('click', loadCameras);
+    btnStart.addEventListener('click', startScanner);
+    btnStop.addEventListener('click', stopScanner);
+    btnManual.addEventListener('click', () => {
+      lastToken = '';
+      sendCheckin(manualInput.value);
+    });
+    manualInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        lastToken = '';
+        sendCheckin(manualInput.value);
+      }
+    });
+
+    window.addEventListener('load', () => {
+      if (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
+        loadCameras().then(() => startScanner());
+      } else {
+        setStatus('Buka lewat HTTPS atau localhost agar webcam laptop bisa diakses.', 'warn');
+      }
+    });
+  </script>
+</body>
+</html>
